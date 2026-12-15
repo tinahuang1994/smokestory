@@ -20,7 +20,7 @@ from pipeline.goes_hms import get_smoke_polygons
 from pipeline.viirs_fire import get_active_fires
 from pipeline.news import NewsAPIError, get_news_headlines
 from narrative.generator import generate_narrative_with_fallback
-from narrative.llm import complete
+from narrative.llm import LLMError, complete
 
 load_dotenv()
 
@@ -146,8 +146,19 @@ Answer in plain English, keeping your response concise and accessible.
 Always end your response with this line on its own:
 For medical advice, consult your doctor or local health authority. For current air quality, visit AirNow.gov."""
 
-    answer = complete(prompt, max_tokens=300)
-    return {"answer": answer}
+    try:
+        answer = complete(prompt, max_tokens=300)
+        return {"answer": answer}
+    except LLMError as exc:
+        print(f"[chat] DeepSeek unavailable ({exc.reason}): {exc}")
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "message": "The AI assistant is temporarily unavailable.",
+                "provider": "deepseek",
+                "reason": exc.reason,
+            },
+        ) from exc
 
 
 @app.get("/news/{county_name}/{date}")
@@ -157,10 +168,14 @@ async def news(county_name: str, date: str):
         headlines = get_news_headlines(county_name, date)
         return {"headlines": headlines}
     except NewsAPIError as exc:
-        print(f"[news] Guardian integration unavailable: {exc}")
+        print(f"[news] Guardian integration unavailable ({exc.reason}): {exc}")
         raise HTTPException(
             status_code=502,
-            detail="News context is temporarily unavailable.",
+            detail={
+                "message": "News context is temporarily unavailable.",
+                "provider": "guardian",
+                "reason": exc.reason,
+            },
         ) from exc
 
 

@@ -9,6 +9,10 @@ load_dotenv()
 class NewsAPIError(RuntimeError):
     """Raised when the upstream news provider cannot be queried."""
 
+    def __init__(self, message, reason="upstream_error"):
+        super().__init__(message)
+        self.reason = reason
+
 
 RELEVANT_KEYWORDS = {
     # Unambiguous wildfire/smoke terms only — "fire", "fires", "burn", "burning"
@@ -77,7 +81,10 @@ def _format_results(results):
 def _query_guardian(q, from_date, to_date, page_size=5):
     api_key = os.getenv("GUARDIAN_API_KEY", "").strip()
     if not api_key or api_key.lower() in {"test", "your_guardian_api_key_here"}:
-        raise NewsAPIError("GUARDIAN_API_KEY is not configured")
+        raise NewsAPIError(
+            "GUARDIAN_API_KEY is not configured",
+            reason="not_configured",
+        )
 
     params = {
         "q": q,
@@ -94,10 +101,32 @@ def _query_guardian(q, from_date, to_date, page_size=5):
             params=params,
             timeout=20,
         )
+        if response.status_code in {401, 403}:
+            raise NewsAPIError(
+                f"Guardian authentication failed (HTTP {response.status_code})",
+                reason="authentication_failed",
+            )
+        if response.status_code == 429:
+            raise NewsAPIError(
+                "Guardian rate limit reached (HTTP 429)",
+                reason="rate_limited",
+            )
         response.raise_for_status()
-        return response.json().get("response", {}).get("results", [])
+        try:
+            payload = response.json()
+        except ValueError as exc:
+            raise NewsAPIError(
+                "Guardian returned a malformed response",
+                reason="malformed_response",
+            ) from exc
+        return payload.get("response", {}).get("results", [])
+    except NewsAPIError:
+        raise
     except requests.RequestException as exc:
-        raise NewsAPIError("Guardian request failed") from exc
+        raise NewsAPIError(
+            "Guardian request failed",
+            reason="transport_or_upstream_error",
+        ) from exc
 
 
 def get_news_headlines(county_name, date):

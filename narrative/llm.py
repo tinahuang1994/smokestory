@@ -23,6 +23,10 @@ MODEL = "deepseek-chat"
 class LLMError(RuntimeError):
     """Raised when the LLM call cannot be completed."""
 
+    def __init__(self, message, reason="upstream_error"):
+        super().__init__(message)
+        self.reason = reason
+
 
 def complete(prompt: str, max_tokens: int = 450, temperature: float = 1.0) -> str:
     """Send a single-user-message completion request to DeepSeek and return text.
@@ -32,7 +36,7 @@ def complete(prompt: str, max_tokens: int = 450, temperature: float = 1.0) -> st
     """
     api_key = os.getenv("DEEPSEEK_API_KEY")
     if not api_key:
-        raise LLMError("DEEPSEEK_API_KEY is not set")
+        raise LLMError("DEEPSEEK_API_KEY is not set", reason="not_configured")
 
     try:
         resp = requests.post(
@@ -50,14 +54,36 @@ def complete(prompt: str, max_tokens: int = 450, temperature: float = 1.0) -> st
             timeout=60,
         )
     except requests.RequestException as e:
-        raise LLMError(f"DeepSeek request failed: {e}") from e
+        raise LLMError(
+            f"DeepSeek request failed: {e}",
+            reason="transport_error",
+        ) from e
 
     if resp.status_code == 402:
-        raise LLMError("DeepSeek account has insufficient balance (HTTP 402)")
+        raise LLMError(
+            "DeepSeek account has insufficient balance (HTTP 402)",
+            reason="insufficient_balance",
+        )
+    if resp.status_code in {401, 403}:
+        raise LLMError(
+            f"DeepSeek authentication failed (HTTP {resp.status_code})",
+            reason="authentication_failed",
+        )
+    if resp.status_code == 429:
+        raise LLMError(
+            "DeepSeek rate limit reached (HTTP 429)",
+            reason="rate_limited",
+        )
     if not resp.ok:
-        raise LLMError(f"DeepSeek API error {resp.status_code}: {resp.text[:300]}")
+        raise LLMError(
+            f"DeepSeek API error {resp.status_code}: {resp.text[:300]}",
+            reason="upstream_error",
+        )
 
     try:
         return resp.json()["choices"][0]["message"]["content"]
     except (KeyError, IndexError, ValueError) as e:
-        raise LLMError(f"Unexpected DeepSeek response: {resp.text[:300]}") from e
+        raise LLMError(
+            f"Unexpected DeepSeek response: {resp.text[:300]}",
+            reason="malformed_response",
+        ) from e
