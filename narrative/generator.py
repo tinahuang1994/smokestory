@@ -1,8 +1,8 @@
 from datetime import datetime
 from dotenv import load_dotenv
 
-from pipeline.news import get_news_headlines
-from narrative.llm import complete
+from pipeline.news import NewsAPIError, get_news_headlines
+from narrative.llm import LLMError, complete
 from narrative.guard import check
 
 load_dotenv()
@@ -48,6 +48,110 @@ def humanize_pm25(pm25):
         return f"more than {int(ratio)}x the EPA annual standard"
 
 
+def generate_fallback_narrative(county_data, date=None):
+    """Build a factual four-sentence summary without an LLM or news provider.
+
+    This keeps the county panel useful when DeepSeek or Guardian is temporarily
+    unavailable. It deliberately uses only fields already present in the county
+    layer, so the fallback cannot invent places, events, or attributed claims.
+    """
+    county_name = county_data.get("county_name", "Unknown")
+    pm25_mean = county_data.get("pm25_mean")
+    smoke_density = county_data.get("smoke_density")
+    has_smoke = county_data.get("has_smoke") or False
+
+    if date:
+        try:
+            formatted_date = (
+                datetime.strptime(date, "%Y%m%d")
+                .strftime("%B %d, %Y")
+                .replace(" 0", " ")
+            )
+        except ValueError:
+            formatted_date = date
+    else:
+        formatted_date = "the selected date"
+
+    if has_smoke:
+        density = str(smoke_density).lower() if smoke_density else "visible"
+        sentence_1 = (
+            f"Satellite observations detected {density} smoke over "
+            f"{county_name} County on {formatted_date}."
+        )
+    else:
+        sentence_1 = (
+            f"Satellite observations did not detect smoke over {county_name} County "
+            f"on {formatted_date}."
+        )
+
+    if pm25_mean is None:
+        sentence_2 = (
+            "No ground-level PM2.5 monitor reading is available for this county "
+            "on the selected date."
+        )
+        if has_smoke:
+            sentence_3 = (
+                "Because ground monitor data is unavailable while smoke is present, "
+                "check AirNow.gov for current conditions before deciding how much time "
+                "to spend outside."
+            )
+        else:
+            sentence_3 = (
+                "The missing monitor reading means the satellite result alone cannot "
+                "describe ground-level air quality."
+            )
+    else:
+        severity = get_severity_label(pm25_mean)
+        sentence_2 = (
+            f"County monitors recorded a daily mean PM2.5 concentration of "
+            f"{pm25_mean:.1f} µg/m³, classified as {severity} under current EPA thresholds."
+        )
+        guidance = {
+            "Good": (
+                "The reading was in the Good range, so it did not indicate a need "
+                "for special precautions."
+            ),
+            "Moderate": (
+                "People who are unusually sensitive to particle pollution can reduce "
+                "prolonged outdoor exertion if they experience symptoms."
+            ),
+            "Unhealthy for Sensitive Groups": (
+                "Children, older adults, and people with heart or lung conditions can "
+                "reduce prolonged outdoor exertion to lower exposure."
+            ),
+            "Unhealthy": (
+                "Children, older adults, people with heart or lung conditions, and anyone "
+                "active outdoors can reduce exposure by limiting prolonged exertion and "
+                "moving activities indoors."
+            ),
+            "Very Unhealthy": (
+                "Everyone can reduce exposure by avoiding prolonged outdoor exertion, "
+                "with sensitive groups staying indoors when possible."
+            ),
+            "Hazardous": (
+                "Everyone can reduce exposure by staying indoors with filtered air and "
+                "avoiding outdoor exertion, especially children, older adults, and people "
+                "with heart or lung conditions."
+            ),
+        }
+        sentence_3 = guidance[severity]
+
+    sentence_4 = (
+        "Satellite smoke coverage and county-level monitor readings describe different "
+        "parts of an event, so conditions can vary within the county."
+    )
+    return " ".join((sentence_1, sentence_2, sentence_3, sentence_4))
+
+
+def generate_narrative_with_fallback(county_data, date=None):
+    """Return the best available narrative and a machine-readable source label."""
+    try:
+        return generate_narrative(county_data, date=date), "deepseek"
+    except LLMError as exc:
+        print(f"[narrative] DeepSeek unavailable; using sensor fallback: {exc}")
+        return generate_fallback_narrative(county_data, date=date), "sensor_fallback"
+
+
 def generate_narrative(county_data, date=None):
     county_name = county_data.get("county_name", "Unknown County")
     pm25_mean = county_data.get("pm25_mean")
@@ -89,7 +193,13 @@ def generate_narrative(county_data, date=None):
     # ── News context ───────────────────────────────────────────
     news_section = ""
     if date:
-        headlines = get_news_headlines(county_name, date)
+        try:
+            headlines = get_news_headlines(county_name, date)
+        except NewsAPIError as exc:
+            # News is optional context. A Guardian outage or expired key must not
+            # take down the primary sensor-based story generator.
+            print(f"[narrative] Guardian context unavailable: {exc}")
+            headlines = []
         if headlines:
             lines = []
             for h in headlines:

@@ -19,7 +19,7 @@ from pipeline.epa_aqs import get_pm25_readings
 from pipeline.goes_hms import get_smoke_polygons
 from pipeline.viirs_fire import get_active_fires
 from pipeline.news import NewsAPIError, get_news_headlines
-from narrative.generator import generate_narrative
+from narrative.generator import generate_narrative_with_fallback
 from narrative.llm import complete
 
 load_dotenv()
@@ -103,8 +103,12 @@ async def get_county(state_code: str, county_name: str, date: str):
         raise HTTPException(status_code=404, detail=f"County '{county_name}' not found")
     warning = check_data_quality(match)
     match["data_quality_warning"] = warning
-    narrative = generate_narrative(match, date=date)
-    return {**match, "narrative": narrative}
+    narrative, narrative_source = generate_narrative_with_fallback(match, date)
+    return {
+        **match,
+        "narrative": narrative,
+        "narrative_source": narrative_source,
+    }
 
 
 @app.get("/top-stories/{date}")
@@ -115,8 +119,12 @@ async def top_stories(date: str):
     filtered.sort(key=lambda c: c["pm25_mean"], reverse=True)
     results = []
     for county in filtered[:3]:
-        narrative = generate_narrative(county, date=date)
-        results.append({**county, "narrative": narrative})
+        narrative, narrative_source = generate_narrative_with_fallback(county, date)
+        results.append({
+            **county,
+            "narrative": narrative,
+            "narrative_source": narrative_source,
+        })
     return results
 
 
